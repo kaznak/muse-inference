@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 import os
+import platform
 import re
 import shutil
 import subprocess
@@ -18,6 +19,7 @@ SYSTEM_LIBRARIES = {
     "libpthread.so.0",
     "librt.so.1",
     "ld-linux-x86-64.so.2",
+    "ld-linux-aarch64.so.1",
 }
 # The NVIDIA driver provides libcuda; only a CUDA wheel may load it from the system.
 CUDA_DRIVER_LIBRARIES = frozenset({"libcuda.so.1"})
@@ -114,9 +116,15 @@ def check_elf(
     binary: Path, *, bundled: bool = False, system: set[str] | frozenset[str] = frozenset()
 ) -> None:
     header = readelf("-h", str(binary))
-    if "Advanced Micro Devices X86-64" not in header or "ELF64" not in header:
+    if platform.machine() == "aarch64":
+        # Only the ggml-cuda build targets arm64; its single CPU module is built for the host.
+        if "AArch64" not in header or "ELF64" not in header:
+            raise ValueError(f"Expected an aarch64 ELF binary: {binary}")
+        notes = ""
+    elif "Advanced Micro Devices X86-64" not in header or "ELF64" not in header:
         raise ValueError(f"Expected an x86_64 ELF binary: {binary}")
-    notes = "" if cpu_variant(binary) else readelf("--notes", str(binary))
+    else:
+        notes = "" if cpu_variant(binary) else readelf("--notes", str(binary))
     isa = re.findall(r"x86 ISA needed: ([^\n]+)", notes)
     if any(re.search(r"x86-64-v[3-9]", value) for value in isa):
         raise ValueError(f"Native payload exceeds the x86-64-v2 CPU baseline: {binary}")

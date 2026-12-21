@@ -37,6 +37,10 @@ def installed_rocm_version() -> str | None:
     return version if isinstance(version, str) else None
 
 
+#: Backends whose worker is built with ExecuTorch's native (ggml) engine and serves .ptn exports.
+NATIVE_BACKENDS = ("rocm", "ggml-cuda")
+
+
 def served_model_suffix() -> str:
-    """The model format this build serves: .ptn for the ROCm build, .pte for the CUDA and Metal builds."""
-    return ".ptn" if installed_backend() == "rocm" else ".pte"
+    """The model format this build serves: .ptn for the ROCm and ggml-cuda builds, .pte for the CUDA and Metal builds."""
+    return ".ptn" if installed_backend() in NATIVE_BACKENDS else ".pte"

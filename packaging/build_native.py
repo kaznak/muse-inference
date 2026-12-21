@@ -29,8 +29,10 @@ def run(argv: list[str], cwd: Path) -> None:
     subprocess.run(argv, cwd=cwd, check=True)
 
 
-def cuda_compiler() -> tuple[Path, str, str]:
-    """Choose one nvcc for both CMake's CUDA language and Torch's FindCUDA."""
+def cuda_compiler(required: str | None = "13.2") -> tuple[Path, str, str]:
+    """Choose one nvcc for both CMake's CUDA language and Torch's FindCUDA.
+
+    required is the toolkit release the build needs, or None for any (ggml-cuda)."""
     home = os.environ.get("CUDA_HOME") or os.environ.get("CUDA_PATH")
     alternate = os.environ.get("CUDA_PATH")
     if home and alternate and Path(home).expanduser().resolve() != Path(alternate).expanduser().resolve():
@@ -56,10 +58,10 @@ def cuda_compiler() -> tuple[Path, str, str]:
             compiler = Path(shutil.which("nvcc") or compiler)
     compiler = compiler.resolve()
     if not compiler.is_file() or not os.access(compiler, os.X_OK):
-        raise RuntimeError(f"CUDA 13.2 compiler not found: {compiler}")
+        raise RuntimeError(f"CUDA {required + ' ' if required else ''}compiler not found: {compiler}")
     version = subprocess.check_output([str(compiler), "--version"], text=True)
-    if "release 13.2," not in version:
-        raise RuntimeError(f"The Linux wheel requires the CUDA 13.2 toolkit. Checked {compiler}.")
+    if required is not None and f"release {required}," not in version:
+        raise RuntimeError(f"The Linux wheel requires the CUDA {required} toolkit. Checked {compiler}.")
     return compiler, shlex.join(args[1:]), version
 
 
@@ -194,6 +196,68 @@ def rocm_options(toolchain: dict, libzip: Path, snapshot: Path) -> list[str]:
     return options
 
 
+def ggml_cuda_options(snapshot: Path, nvcc: Path, toolkit: Path) -> list[str]:
+    """Configure ExecuTorch's native ggml engine with runtime-loaded CPU and CUDA backends."""
+    ggml_cuda = runpy.run_path(str(ROOT / "packaging/ggml_cuda.py"))
+    architectures = os.environ.get("MUSE_INFERENCE_CUDA_ARCHITECTURES") or ggml_cuda["CUDA_ARCHITECTURES"]
+    if not re.fullmatch(r"native|all|all-major|[0-9]+[af]?(?:-(?:real|virtual))?(?:;[0-9]+[af]?(?:-(?:real|virtual))?)*",
+                        architectures):
+        raise RuntimeError(f"MUSE_INFERENCE_CUDA_ARCHITECTURES must be a CMake CUDA architecture list, not {architectures!r}")
+    stubs = toolkit / "lib64/stubs"
+    options = [
+        f"-DEXECUTORCH_BUILD_PRESET_FILE={snapshot / 'tools/cmake/preset/linux.cmake'}",
+        "-DEXECUTORCH_BUILD_CUDA=OFF",
+        "-DEXECUTORCH_BUILD_MLX=OFF",
+        "-DEXECUTORCH_BUILD_XNNPACK=OFF",
+        "-DEXECUTORCH_BUILD_NATIVE=ON",
+        "-DEXECUTORCH_BUILD_NATIVE_GGML=ON",
+        "-DGGML_BACKEND_DL=ON",
+        "-DGGML_OPENMP=OFF",
+        "-DGGML_CUDA=ON",
+        f"-DCMAKE_CUDA_ARCHITECTURES={architectures}",
+        f"-DCMAKE_CUDA_COMPILER:FILEPATH={nvcc}",
+        f"-DCUDAToolkit_ROOT:PATH={toolkit}",
+        # Link against the driver stub; the driver itself is loaded at run time.
+        f"-DCMAKE_EXE_LINKER_FLAGS=-Wl,-rpath-link,{stubs}",
+        f"-DCMAKE_SHARED_LINKER_FLAGS=-Wl,-rpath-link,{stubs}",
+        "-DCMAKE_BUILD_RPATH_USE_ORIGIN=OFF",
+    ]
+    if platform.machine() == "x86_64":
+        options += ["-DGGML_CPU_ALL_VARIANTS=ON", "-DGGML_NATIVE=OFF"]
+    else:
+        # ggml's arm64 variant list includes armv9.2+SME, which GCC 13 (Ubuntu 24.04, DGX OS)
+        # cannot compile. One CPU module for the build host is enough when the GPU serves.
+        options += ["-DGGML_CPU_ALL_VARIANTS=OFF", "-DGGML_NATIVE=ON"]
+    libzip = os.environ.get("MUSE_INFERENCE_LIBZIP_DIR")
+    if libzip:
+        options.append(f"-Dlibzip_DIR:PATH={Path(libzip).expanduser().resolve()}")
+    return options
+
+
+def collect_ggml_cuda_payload(build: Path, worker: Path, payload: Path) -> None:
+    """Gather the worker and the ggml backend modules it loads at run time, as stage expects."""
+    ggml_cuda = runpy.run_path(str(ROOT / "packaging/ggml_cuda.py"))
+    backends = None
+    for line in (build / "CMakeCache.txt").read_text().splitlines():
+        if line.startswith("NATIVE_GGML_BACKEND_DIR:"):
+            backends = Path(line.split("=", 1)[1])
+    if backends is None or not backends.is_dir():
+        raise RuntimeError("The ExecuTorch build did not collect its ggml backend modules")
+    if payload.exists():
+        shutil.rmtree(payload)
+    payload.mkdir(parents=True)
+    shutil.copy2(worker, payload / worker.name)
+    # The backend directory keeps modules of earlier configurations; take the ones the
+    # current one builds: every CPU variant on x86-64, the single native one on arm64.
+    modules = {path for pattern in ggml_cuda["MODULE_PATTERNS"] for path in backends.glob(pattern)}
+    if platform.machine() != "x86_64":
+        modules = {path for path in modules if path.name in ("libggml-cpu.so", ggml_cuda["CUDA_MODULE"])}
+    for module in sorted(modules):
+        shutil.copy2(module, payload / module.name)
+    if not (payload / ggml_cuda["CUDA_MODULE"]).is_file():
+        raise RuntimeError(f"The ExecuTorch build did not produce {ggml_cuda['CUDA_MODULE']} in {backends}")
+
+
 def collect_rocm_payload(build: Path, worker: Path, payload: Path, metadata: dict, licenses: dict[str, Path]) -> None:
     """Gather the worker, its backend modules, their provenance and licenses, as stage expects."""
     rocm = runpy.run_path(str(ROOT / "packaging/rocm.py"))
@@ -265,19 +329,26 @@ def helion_cache_kernel_sources(executorch: Path) -> str:
 
 def main(*, editable: bool = False) -> None:
     target = (platform.system(), platform.machine())
-    if target not in {("Darwin", "arm64"), ("Linux", "x86_64")}:
-        raise RuntimeError(
-            "Source installation supports Apple silicon macOS or Linux x86_64 with CUDA or ROCm."
-        )
     backend = os.environ.get("MUSE_INFERENCE_NATIVE_BACKEND", "cuda")
-    if target[0] == "Linux" and backend not in {"cuda", "rocm"}:
-        raise RuntimeError(f"MUSE_INFERENCE_NATIVE_BACKEND must be cuda or rocm, not {backend!r}")
+    if target == ("Linux", "aarch64") and backend != "ggml-cuda":
+        raise RuntimeError(
+            "On Linux aarch64 (e.g. NVIDIA DGX Spark), source installation builds the native ggml "
+            "engine with CUDA: set MUSE_INFERENCE_NATIVE_BACKEND=ggml-cuda."
+        )
+    if target not in {("Darwin", "arm64"), ("Linux", "x86_64"), ("Linux", "aarch64")}:
+        raise RuntimeError(
+            "Source installation supports Apple silicon macOS, Linux x86_64 with CUDA or ROCm, "
+            "or Linux aarch64 with ggml-cuda."
+        )
+    if target[0] == "Linux" and backend not in {"cuda", "rocm", "ggml-cuda"}:
+        raise RuntimeError(f"MUSE_INFERENCE_NATIVE_BACKEND must be cuda, rocm or ggml-cuda, not {backend!r}")
     if target[0] == "Linux" and backend == "rocm" and os.environ.get("MUSE_INFERENCE_NATIVE_PAYLOAD"):
         package_rocm(editable=editable)
         return
     rocm = target[0] == "Linux" and backend == "rocm"
-    cuda = target[0] == "Linux" and not rocm
-    linux = cuda or rocm
+    ggml_cuda = target[0] == "Linux" and backend == "ggml-cuda"
+    cuda = target[0] == "Linux" and not rocm and not ggml_cuda
+    linux = cuda or rocm or ggml_cuda
     toolchain_cache_key = ""
     if rocm:
         toolchain = rocm_toolchain()
@@ -288,15 +359,21 @@ def main(*, editable: bool = False) -> None:
             f":rocm:{toolchain['root']}:{toolchain['version']}:{toolchain['targets']}:{toolchain['flags']}"
             f":{os.environ.get('MUSE_INFERENCE_HOST_COMPILER', '')}:{libzip}"
         )
-    if cuda:
-        nvcc, nvcc_args, version = cuda_compiler()
+    if cuda or ggml_cuda:
+        # ggml's CUDA backend builds with any CUDA 12.8+ or 13 toolkit that knows the GPU.
+        nvcc, nvcc_args, version = cuda_compiler("13.2" if cuda else None)
         toolkit = nvcc.parents[1]
         os.environ["CUDA_HOME"] = str(toolkit)
         os.environ["PATH"] = str(nvcc.parent) + os.pathsep + os.environ["PATH"]
         toolchain_cache_key = f":{nvcc}:{nvcc_args}:{version}"
+        if ggml_cuda:
+            toolchain_cache_key += (
+                f":ggml-cuda:{os.environ.get('MUSE_INFERENCE_CUDA_ARCHITECTURES', '')}"
+                f":{os.environ.get('MUSE_INFERENCE_LIBZIP_DIR', '')}"
+            )
     for tool in (
         ("git", "cmake", "nvcc", "patchelf", "readelf", "ldd", "make")
-        if cuda
+        if cuda or ggml_cuda
         else ("git", "cmake", "patchelf", "readelf", "ldd", "make")
         if rocm
         else ("git", "cmake", "xcrun", "make")
@@ -313,16 +390,16 @@ def main(*, editable: bool = False) -> None:
 
         if torch.version.cuda != "13.2":
             raise RuntimeError("Building the CUDA worker requires PyTorch built with CUDA 13.2.")
-    elif not rocm:
+    elif not rocm and not ggml_cuda:
         check_macos(minimum)
         check_metal()
     acquisition = runpy.run_path(str(ROOT / "packaging/source.py"))
     source = acquisition["source_checkout"](editable=editable)
     revision = acquisition["source_metadata"]()["revision"]
     torch_version = "mlx"
-    if rocm:
+    if rocm or ggml_cuda:
         # ExecuTorch's kernel code generation reads torchgen from the installed torch
-        # package; the ROCm build does not import torch.
+        # package; the ROCm and ggml-cuda builds do not import torch (a CPU wheel will do).
         expected_torch = runpy.run_path(str(source / "torch_pin.py"))["TORCH_VERSION"]
         try:
             torch_version = installed_version("torch")
@@ -410,6 +487,8 @@ def main(*, editable: bool = False) -> None:
                 backend_options.extend(ffmpeg["cmake_options"](ffmpeg_prefix))
         elif rocm:
             backend_options = rocm_options(toolchain, libzip, snapshot)
+        elif ggml_cuda:
+            backend_options = ggml_cuda_options(snapshot, nvcc, toolkit)
         else:
             backend_options = [
                 f"-DEXECUTORCH_BUILD_PRESET_FILE={snapshot / 'tools/cmake/preset/mlx.cmake'}",
@@ -469,6 +548,10 @@ def main(*, editable: bool = False) -> None:
                 metadata["local_changes"] = local_changes
             payload = build / "examples/models/muse-glimmer-rocm"
             collect_rocm_payload(build, worker / "muse_glimmer_batching_worker", payload, metadata, licenses)
+            worker = payload
+        elif ggml_cuda:
+            payload = build / "examples/models/muse-glimmer-ggml-cuda"
+            collect_ggml_cuda_payload(build, worker / "muse_glimmer_batching_worker", payload)
             worker = payload
         # Upstream's copy helper only registers a copy if the Metal library
         # already exists at configure time. Fresh builds need this copy too.

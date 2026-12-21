@@ -2597,3 +2597,13 @@ def test_removing_a_variant_names_a_variant_it_leaves_incomplete(shared_base, ca
     out = capsys.readouterr().out
     assert shared_base.present() == {"base.ptn", "dflash.ptn"}
     assert "No longer complete" not in out
+
+
+def test_the_bundled_catalog_offers_the_native_export_on_linux_aarch64():
+    from muse_inference.catalog import load_catalog
+
+    model = load_catalog().models["glimmer_1_5"]
+    assert model.defaults_for("linux-aarch64") == ["native-int4"]
+    source = model.variants["native-int4"]["linux-aarch64"]
+    assert source.runs_on() == "native"
+    assert source == model.variants["native-int4"]["linux-x86_64"]

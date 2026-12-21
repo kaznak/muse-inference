@@ -53,7 +53,7 @@ def required_submodules(*, all_backends: bool = False) -> list[str]:
         return [*MLX_SUBMODULES, *NATIVE_SUBMODULES]
     if platform.system() != "Linux":
         return MLX_SUBMODULES
-    if os.environ.get("MUSE_INFERENCE_NATIVE_BACKEND") == "rocm":
+    if os.environ.get("MUSE_INFERENCE_NATIVE_BACKEND") in ("rocm", "ggml-cuda"):
         return [*CUDA_SUBMODULES, *NATIVE_SUBMODULES]
     return CUDA_SUBMODULES
 

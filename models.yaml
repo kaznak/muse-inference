@@ -74,6 +74,21 @@ glimmer_1_5:
           dflash_n_draft: 7
           dflash_draft: dflash2.ptn
           native_kv_storage: q4_1
+    # The same .ptn export, for the ggml-cuda build on Linux aarch64 (e.g. NVIDIA DGX Spark).
+    native_aarch64:
+      platform: linux-aarch64
+      default_variant: native-int4
+      variants:
+        native-int4:
+          repo_id: *glimmer_1_5_repo
+          revision: main
+          directory: native-int4
+          files: [model.ptn, dflash2.ptn, vision/vision.ptn]
+          vision: vision/vision.ptn
+          dflash: true
+          dflash_n_draft: 7
+          dflash_draft: dflash2.ptn
+          native_kv_storage: q4_1
     metal:
       platform: darwin-arm64
       default_variant: metal-int4-text

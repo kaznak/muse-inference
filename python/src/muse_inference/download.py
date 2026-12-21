@@ -202,10 +202,10 @@ def _check_servable(model: str, export: str) -> None:
     before anything is downloaded or saved. A build that records no backend (a source checkout) is not checked."""
     backend = installed_backend()
     suffix = PurePosixPath(model).suffix
-    if backend == "rocm" and suffix != ".ptn":
-        # The ROCm worker is built only with the native backend, so a .pte export cannot run on it.
+    if backend in ("rocm", "ggml-cuda") and suffix != ".ptn":
+        # The ROCm and ggml-cuda workers are built only with the native backend, so a .pte export cannot run on them.
         raise ValueError(
-            f"This ROCm build serves .ptn exports, and {export} is not one. "
+            f"This {'ROCm' if backend == 'rocm' else backend} build serves .ptn exports, and {export} is not one. "
             "Serve a local .ptn with --model, or set MUSE_INFERENCE_CATALOG to a catalog that lists one."
         )
     if backend == "cuda" and suffix != ".pte":
@@ -215,7 +215,7 @@ def _check_servable(model: str, export: str) -> None:
 
 def missing_model_hint() -> str:
     """What serve asks for when no model is set or pulled: this build's catalog route or a local model."""
-    if installed_backend() == "rocm":
+    if installed_backend() in ("rocm", "ggml-cuda"):
         return "Run muse-inference pull glimmer or pass --model /path/to/model.ptn."
     return "Run muse-inference pull glimmer or pass --model /path/to/model.pte."
 

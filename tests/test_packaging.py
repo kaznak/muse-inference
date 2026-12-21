@@ -297,8 +297,36 @@ def test_linux_backend_must_be_cuda_or_rocm(monkeypatch):
     monkeypatch.setattr(platform, "system", lambda: "Linux")
     monkeypatch.setattr(platform, "machine", lambda: "x86_64")
     monkeypatch.setenv("MUSE_INFERENCE_NATIVE_BACKEND", "hip")
-    with pytest.raises(RuntimeError, match="must be cuda or rocm"):
+    with pytest.raises(RuntimeError, match="must be cuda, rocm or ggml-cuda"):
         build["main"]()
+
+
+def test_linux_aarch64_builds_only_ggml_cuda(monkeypatch):
+    root = Path(__file__).resolve().parents[1]
+    build = runpy.run_path(str(root / "packaging/build_native.py"))
+    monkeypatch.setattr(platform, "system", lambda: "Linux")
+    monkeypatch.setattr(platform, "machine", lambda: "aarch64")
+    for backend in ("cuda", "rocm"):
+        monkeypatch.setenv("MUSE_INFERENCE_NATIVE_BACKEND", backend)
+        with pytest.raises(RuntimeError, match="MUSE_INFERENCE_NATIVE_BACKEND=ggml-cuda"):
+            build["main"]()
+
+
+def test_ggml_cuda_options_pick_cpu_variants_by_machine(monkeypatch, tmp_path):
+    root = Path(__file__).resolve().parents[1]
+    build = runpy.run_path(str(root / "packaging/build_native.py"))
+    nvcc, toolkit = tmp_path / "bin/nvcc", tmp_path
+    monkeypatch.setenv("MUSE_INFERENCE_CUDA_ARCHITECTURES", "121")
+    monkeypatch.setattr(platform, "machine", lambda: "aarch64")
+    options = build["ggml_cuda_options"](tmp_path, nvcc, toolkit)
+    assert "-DGGML_CUDA=ON" in options and "-DCMAKE_CUDA_ARCHITECTURES=121" in options
+    assert "-DGGML_CPU_ALL_VARIANTS=OFF" in options and "-DGGML_NATIVE=ON" in options
+    monkeypatch.setattr(platform, "machine", lambda: "x86_64")
+    options = build["ggml_cuda_options"](tmp_path, nvcc, toolkit)
+    assert "-DGGML_CPU_ALL_VARIANTS=ON" in options and "-DGGML_NATIVE=OFF" in options
+    monkeypatch.setenv("MUSE_INFERENCE_CUDA_ARCHITECTURES", "sm_121")
+    with pytest.raises(RuntimeError, match="CMake CUDA architecture list"):
+        build["ggml_cuda_options"](tmp_path, nvcc, toolkit)
 
 
 def test_cuda_video_is_enabled_only_with_the_ffmpeg_decoder(tmp_path):

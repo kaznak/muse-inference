@@ -47,10 +47,11 @@ def test_resolves_a_ptn_file_or_a_directory_holding_one(tmp_path, monkeypatch):
         runtime.resolve_model(tmp_path)
 
 
-def test_the_rocm_build_serves_the_ptn_beside_a_pte(tmp_path, monkeypatch):
+@pytest.mark.parametrize("backend", ["rocm", "ggml-cuda"])
+def test_the_rocm_build_serves_the_ptn_beside_a_pte(tmp_path, monkeypatch, backend):
     from muse_inference import resources
 
-    monkeypatch.setattr(resources, "installed_backend", lambda: "rocm")
+    monkeypatch.setattr(resources, "installed_backend", lambda: backend)
     for name in ("glimmer.ptn", "glimmer.pte"):
         (tmp_path / name).write_bytes(b"model")
     assert runtime.resolve_model(tmp_path) == tmp_path / "glimmer.ptn"
@@ -124,6 +125,9 @@ def test_a_pte_is_refused_on_the_rocm_build(tmp_path, monkeypatch):
     monkeypatch.setattr(platform, "system", lambda: "Linux")
     monkeypatch.setattr(glimmer, "installed_backend", lambda: "rocm")
     with pytest.raises(ValueError, match="This ROCm build serves .ptn models only; model.pte is an export for the CUDA"):
+        glimmer.server_options(tmp_path / "model.pte", load_settings({}))
+    monkeypatch.setattr(glimmer, "installed_backend", lambda: "ggml-cuda")
+    with pytest.raises(ValueError, match="This ggml-cuda build serves .ptn models only"):
         glimmer.server_options(tmp_path / "model.pte", load_settings({}))
     monkeypatch.setattr(glimmer, "installed_backend", lambda: "cuda")
     (tmp_path / "aoti_cuda_blob.ptd").write_bytes(b"ptd")

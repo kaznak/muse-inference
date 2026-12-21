@@ -104,8 +104,8 @@ class PlatformWheel(bdist_wheel):
         self.root_is_pure = False
 
     def get_tag(self):
-        if platform.system() == "Linux" and platform.machine() == "x86_64":
-            return "py3", "none", "linux_x86_64"
+        if platform.system() == "Linux" and platform.machine() in ("x86_64", "aarch64"):
+            return "py3", "none", f"linux_{platform.machine()}"
         # pip uses major-only compatibility tags for macOS 11+.
         major = metadata["tool"]["muse-inference"]["macos-deployment-target"].split(".")[0]
         return "py3", "none", f"macosx_{major}_0_arm64"
@@ -129,9 +129,10 @@ class EggInfo(egg_info):
         # The ROCm wheel ships on GitHub Releases only, under its own local version. Like the
         # build, only Linux reads the backend variable, and the build's environment decides
         # over the tag an sdist saves in its setup.cfg. Source archives stay unlabelled.
-        rocm = platform.system() == "Linux" and os.environ.get("MUSE_INFERENCE_NATIVE_BACKEND") == "rocm"
-        if rocm and "sdist" not in self.distribution.commands:
-            self.tag_build = "+" + runpy.run_path(str(root / "packaging/rocm.py"))["LOCAL_VERSION"]
+        backend = os.environ.get("MUSE_INFERENCE_NATIVE_BACKEND") if platform.system() == "Linux" else None
+        pins = {"rocm": "packaging/rocm.py", "ggml-cuda": "packaging/ggml_cuda.py"}.get(backend)
+        if pins and "sdist" not in self.distribution.commands:
+            self.tag_build = "+" + runpy.run_path(str(root / pins))["LOCAL_VERSION"]
         else:
             self.tag_build = ""
         super().finalize_options()

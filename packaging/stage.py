@@ -134,7 +134,8 @@ def _stage(
     acquisition = runpy.run_path(str(ROOT / "packaging/source.py"))
     linux = platform.system() == "Linux"
     rocm = linux and os.environ.get("MUSE_INFERENCE_NATIVE_BACKEND") == "rocm"
-    cuda = linux and not rocm
+    ggml_cuda = linux and os.environ.get("MUSE_INFERENCE_NATIVE_BACKEND") == "ggml-cuda"
+    cuda = linux and not rocm and not ggml_cuda
     if rocm:
         metadata = rocm_provenance(worker_dir)
         revision = metadata["revision"]
@@ -155,6 +156,14 @@ def _stage(
             if local_changes:
                 metadata["local_changes"] = local_changes
     worker = worker_dir / "muse_glimmer_batching_worker"
+    if ggml_cuda:
+        settings = runpy.run_path(str(ROOT / "packaging/ggml_cuda.py"))
+        metadata["backend"] = settings["BACKEND"]
+        metadata["machine"] = platform.machine()
+        metadata["cuda_architectures"] = (
+            os.environ.get("MUSE_INFERENCE_CUDA_ARCHITECTURES") or settings["CUDA_ARCHITECTURES"]
+        )
+        metadata["ggml_backend_dl"] = True
     if cuda:
         metadata["backend"] = "cuda"
         metadata["cuda_version"] = "13.2"
@@ -222,6 +231,12 @@ def _stage(
         modules = sorted({path for pattern in patterns for path in worker_dir.glob(pattern)})
         # The ROCm runtime and the GCC runtime that manylinux_2_34 provides stay on the system.
         system = bundler["rocm_runtime_libraries"](metadata["rocm_version"]) | bundler["CXX_RUNTIME_LIBRARIES"]
+        bundler["bundle"](worker, native, modules=modules, system=system)
+    elif ggml_cuda:
+        bundler = runpy.run_path(str(ROOT / "packaging/linux.py"))
+        modules = sorted({path for pattern in settings["MODULE_PATTERNS"] for path in worker_dir.glob(pattern)})
+        # The CUDA runtime comes from the host's toolkit and the C++ runtime from the system.
+        system = settings["CUDA_RUNTIME_LIBRARIES"] | bundler["CXX_RUNTIME_LIBRARIES"]
         bundler["bundle"](worker, native, modules=modules, system=system)
     elif cuda:
         bundler = runpy.run_path(str(ROOT / "packaging/linux.py"))

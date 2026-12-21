@@ -21,7 +21,7 @@ from typing import NamedTuple
 from ._pte import has_vision_encoder
 from .catalog import DFLASH_DRAFTS
 from .config import Settings
-from .resources import installed_backend, installed_rocm_version, native_dir, resource_path
+from .resources import NATIVE_BACKENDS, installed_backend, installed_rocm_version, native_dir, resource_path
 
 
 def supports_images(model: Path) -> bool:
@@ -156,9 +156,9 @@ def launcher_help() -> str:
     return text.getvalue()
 
 
-# Backends whose wheel builds the worker with ExecuTorch's native backend. Every launcher
-# lists native, so only the wheel's provenance says what its worker can load.
-NATIVE_BACKENDS = ("rocm",)
+# NATIVE_BACKENDS (from resources) are the backends whose wheel builds the worker with
+# ExecuTorch's native backend. Every launcher lists native, so only the wheel's provenance
+# says what its worker can load.
 
 
 def native_serving_supported() -> bool:
@@ -299,8 +299,9 @@ MAX_VISION_PATCHES = 4096
 def server_options(model: Path, settings: Settings) -> list[str]:
     tokenizer = resource_path(settings.tokenizer)
     native = model.suffix == ".ptn"
-    if not native and installed_backend() == "rocm":
-        raise ValueError(f"This ROCm build serves .ptn models only; {model.name} is an export for the CUDA or Metal build.")
+    if not native and installed_backend() in NATIVE_BACKENDS:
+        name = {"rocm": "ROCm"}.get(installed_backend(), installed_backend())
+        raise ValueError(f"This {name} build serves .ptn models only; {model.name} is an export for the CUDA or Metal build.")
     backend = "native" if native else "cuda" if platform.system() == "Linux" else "mlx"
     options = [
         "--worker-bin",
